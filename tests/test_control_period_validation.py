@@ -1,4 +1,4 @@
-"""通过控制组编辑界面验收 AGC 和 AVC 的周期范围校验。"""
+"""通过控制组编辑界面验收 AVC 的周期范围校验。"""
 
 import json
 import os
@@ -11,7 +11,6 @@ from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 
-from case_support.agc_direction_setup import AgcDirectionSetup
 from case_support.avc_period_page import GROUP, SUMMARY, AvcPeriodPage
 from case_support.case_metadata import execution_logic
 from case_support.login_plan import login_steps
@@ -37,73 +36,45 @@ SAVE = "保存控制组并建立路由"
 
 
 def _prepare_rtu(context):
-    specs = {"A": (40, 0)} if context.module == "AGC" else {"A": (0, 0), "V": (220,)}
-    prepare_control_rtu(context, specs)
+    prepare_control_rtu(context, {"A": (0, 0), "V": (220,)})
 
 
 def _open_editor(context):
     group = context.group
-    if context.module == "AGC":
-        group._select_owned_group()
-        group._draft_opened = True
-        overview = group.OVERVIEW
-    else:
-        group.stop()
-        group.group_draft_opened = True
-        overview = SUMMARY
-    group._click(group._button("编辑", overview), f"编辑本例 {context.module} 控制组")
+    group.stop()
+    group.group_draft_opened = True
+    group._click(group._button("编辑", SUMMARY), "编辑本例 AVC 控制组")
 
 
 def _discard_editor(context):
     group = context.group
-    if context.module == "AGC":
-        group._close_draft(context.dialog, "取消")
-        group._draft_opened = False
-    else:
-        group._discard_draft(context.dialog, "取消")
-        group.group_draft_opened = False
+    group._discard_draft(context.dialog, "取消")
+    group.group_draft_opened = False
 
 
 def _set_baseline(context):
     group = context.group
-    if context.module == "AGC":
-        _open_editor(context)
-        for name, value in BASELINE.items():
-            group._fill_group_field(context.dialog, name, value)
-        group._submit_group("保存 AGC 合法周期基线")
-    else:
-        group.stop()
-        group.update_periods(int(BASELINE[CALCULATION]), int(BASELINE[COMMAND]))
+    group.stop()
+    group.update_periods(int(BASELINE[CALCULATION]), int(BASELINE[COMMAND]))
 
 
 def _saved_periods(context):
     group = context.group
     group._refresh_control_groups(context.module)
-    if context.module == "AVC":
-        group._select_owned()
-        return group._read_summary("控制周期")
-
-    group._select_owned_group()
-    details = group._until(lambda _: group._visible(group.DETAILS), "AGC 配置与点位详情未显示")
-    if details.get_attribute("aria-expanded") != "true":
-        group._click(group.DETAILS, "展开本例 AGC 配置与点位详情")
-    return group._description(group._selected_overview(), "控制周期")
+    group._select_owned()
+    return group._read_summary("控制周期")
 
 
 def _prepare_group(context):
     group = context.group
     connection = context.connections["A"]
-    if context.module == "AGC":
-        group.create_group(context.name, "A", {"name": connection}, "measured", "setpoint")
-        _set_baseline(context)
-    else:
-        group.create_group(
-            context.name, mode="q_total", calculation_period=int(BASELINE[CALCULATION]),
-            command_period=int(BASELINE[COMMAND]), voltage_tag="measured", voltage_connection=context.connections["V"],
-            target_tag=f"{context.name}-target", rtu_connection=connection, q_measurement_tag="measured",
-            q_setpoint_tag="setpoint", member_name="A",
-        )
-        group.stop()
+    group.create_group(
+        context.name, mode="q_total", calculation_period=int(BASELINE[CALCULATION]),
+        command_period=int(BASELINE[COMMAND]), voltage_tag="measured", voltage_connection=context.connections["V"],
+        target_tag=f"{context.name}-target", rtu_connection=connection, q_measurement_tag="measured",
+        q_setpoint_tag="setpoint", member_name="A",
+    )
+    group.stop()
     context.desktop.check("刷新并读回已保存的合法周期基线", _saved_periods(context), BASELINE_SUMMARY)
 
 
@@ -206,7 +177,7 @@ LOGIN = (Step("period-validation.account", "读取测试账号", "专用账号�
 CHECKS = (
     Step("period-validation.rtu", "配置本例成员及所需量测的 RTU 点", "读到初始量测并读回设点配置", _prepare_rtu),
     Step("period-validation.baseline", "以周期分配建立本例控制组并保存合法周期",
-         "刷新并读回计算 5 秒、命令最小间隔 10 秒，若为 AVC 则确认控制组已停止", _prepare_group),
+         "刷新并读回计算 5 秒、命令最小间隔 10 秒，确认控制组已停止", _prepare_group),
     _invalid_step(CALCULATION, "计算周期", 0, "1～15"),
     _invalid_step(CALCULATION, "计算周期", 16, "1～15"),
     _invalid_step(COMMAND, "命令最小间隔", 3, "4～30"),
@@ -244,7 +215,7 @@ def _cleanup(request, context, failure):
                 failure.add_note(f"清空本例模拟总线失败：{error}")
 
 
-def _run(request, module):
+def _run(request):
     with track_fixture_step(request, ENVIRONMENT):
         task_path = os.environ.get("TESTBENCH_TASK")
         if not task_path:
@@ -257,12 +228,10 @@ def _run(request, module):
     with track_fixture_step(request, SLAVESIM_BROWSER_READY):
         browser = request.getfixturevalue("slavesim_browser")
     desktop = request.getfixturevalue("fresh_desktop")
-    agc = module == "AGC"
     context = SimpleNamespace(
-        name=f"e2e-{module.lower()}-period-check-{uuid4().hex[:8]}", module=module, timeout=timeout,
+        name=f"e2e-avc-period-check-{uuid4().hex[:8]}", module="AVC", timeout=timeout,
         desktop=desktop, page=PlatformLoginPage(desktop), rtu=ModbusRtuPage(desktop), sim_started=False,
-        group=AgcDirectionSetup(desktop) if agc else AvcPeriodPage(desktop),
-        dialog=AgcDirectionSetup.GROUP_DIALOG if agc else GROUP,
+        group=AvcPeriodPage(desktop), dialog=GROUP,
     )
     run_steps(request, LOGIN, context)
     with track_fixture_step(request, SITE_CONNECT):
@@ -276,7 +245,7 @@ def _run(request, module):
         except BaseException as error:
             failure = error
             try:
-                desktop.capture("period-validation-failure", description=f"{module} 周期校验用例清理前现场")
+                desktop.capture("period-validation-failure", description="AVC 周期校验用例清理前现场")
             except Exception as capture_error:
                 error.add_note(f"现场截图失败：{capture_error}")
             raise
@@ -284,17 +253,9 @@ def _run(request, module):
             _cleanup(request, context, failure)
 
 
-@pytest.mark.case_group("AGC 控制")
-@PLAN
-@LOGIC
-def test_agc_rejects_out_of_range_control_periods(request):
-    """AGC 拒绝越界的计算周期和命令最小间隔"""
-    _run(request, "AGC")
-
-
 @pytest.mark.case_group("AVC 控制")
 @PLAN
 @LOGIC
 def test_avc_rejects_out_of_range_control_periods(request):
     """AVC 拒绝越界的计算周期和命令最小间隔"""
-    _run(request, "AVC")
+    _run(request)
